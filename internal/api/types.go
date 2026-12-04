@@ -349,6 +349,18 @@ type SecretStore struct {
 // SecretStoreSpec holds exactly one provider.
 type SecretStoreSpec struct {
 	Provider SecretStoreProvider `json:"provider"`
+	// Conditions limit the namespaces whose ExternalSecrets may use a
+	// ClusterSecretStore; without any, every namespace may.
+	Conditions []ClusterSecretStoreCondition `json:"conditions,omitempty"`
+}
+
+// ClusterSecretStoreCondition allows the namespaces it names or matches.
+type ClusterSecretStoreCondition struct {
+	// NamespaceSelector is not supported on Swarm (namespaces have no
+	// labels there); a store that sets it can't be used.
+	NamespaceSelector map[string]any `json:"namespaceSelector,omitempty"`
+	Namespaces        []string       `json:"namespaces,omitempty"`
+	NamespaceRegexes  []string       `json:"namespaceRegexes,omitempty"`
 }
 
 // SecretStoreProvider lists the supported providers.

@@ -179,6 +179,11 @@ ExternalSecrets are resolved into the Secret ESO would create
 supported). Plain Kubernetes Secrets are used as is; SOPS encrypted Secrets
 are skipped. Store credentials (`{name, key}` references) are files in the
 credentials directory: `<dir>/<name>/<key>` or `<dir>/<name>_<key>`.
+With `--namespaced-store-credentials`, a SecretStore in namespace `X` reads
+`X.<name>` instead and may not name another namespace, the way Kubernetes
+resolves a SecretStore's Secrets in its own namespace. ClusterSecretStore
+`spec.conditions` (`namespaces`, `namespaceRegexes`) limit the namespaces
+whose ExternalSecrets may use the store.
 
 ### Traefik and Gateway API
 

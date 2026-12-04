@@ -527,10 +527,8 @@ func (e *exporter) kubeSecret(obj map[string]any) {
 	}
 	var remote []string
 	for _, k := range keys {
-		rk := e.o.SecretKeyPrefix + ns + "-" + name + "-" + strings.Trim(dnsInvalid.ReplaceAllString(strings.ToLower(k), "-"), "-")
-		if e.o.SecretStoreProvider == ProviderAzureKV {
-			rk = azureName(rk)
-		}
+		local := name + "-" + strings.Trim(dnsInvalid.ReplaceAllString(strings.ToLower(k), "-"), "-")
+		rk := e.remoteKey(ns, local, ns+"-"+local)
 		ref := api.RemoteReference{Key: rk}
 		v := data[k]
 		value := string(v)

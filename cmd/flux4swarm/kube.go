@@ -79,6 +79,7 @@ func newKubeImportCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.SecretStoreKind, "secret-store-kind", api.KindSecretStore, "SecretStore or ClusterSecretStore")
 	cmd.Flags().StringVar(&o.SecretStoreProvider, "secret-store-provider", importer.ProviderVault, "template for the SecretStore: vault, azurekv or fake")
 	cmd.Flags().StringVar(&o.SecretKeyPrefix, "secret-key-prefix", "", "prefix for remoteRef.key")
+	cmd.Flags().StringVar(&o.SecretKeyFormat, "secret-key-format", "", "build remoteRef.key (after --secret-key-prefix) from {namespace} and {name}, e.g. '{namespace}--{name}' for one shared vault with access by name prefix")
 	cmd.Flags().StringVar(&secretValues, "secret-values", "", "write the value of every exported secret key, by store key, to this local JSON file (mode 0600, never to Git) for loading into the store")
 	cmd.Flags().BoolVar(&o.VolSync, "volsync", false, "also export, for every claim, a VolSync ReplicationDestination and its repository ExternalSecret that restore the backups of `flux4swarm kube-backup`; workloads that mount a claim are held (0 replicas, Jobs suspended), so the target is a standby")
 	cmd.Flags().StringVar(&o.VolSyncSchedule, "volsync-schedule", "", "with --volsync: cron schedule of the restores (default: restore once)")

@@ -487,6 +487,74 @@ cannot override). Set `--api-token` (or `FLUX4SWARM_API_TOKEN`) on the
 controller to require `Authorization: Bearer <token>` on the POST endpoints;
 the CLI sends the same variable.
 
+## One shared Key Vault for many namespaces
+
+Several teams can share one Azure Key Vault, each reading only its own
+secrets, with
+[Azure ABAC conditions on the secret name](https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-abac)
+(preview). Name every secret `<namespace>--<name>`, give each namespace its
+own identity, and give that identity **Key Vault Secrets User** on the vault
+with the condition:
+
+```
+(
+  !(ActionMatches{'Microsoft.KeyVault/vaults/secrets/getSecret/action'})
+  OR
+  @Resource[Microsoft.KeyVault/vaults/secrets:name] StringStartsWith 'shop--'
+)
+```
+
+Flux4Swarm reads each value by name (`getSecret`) and never lists the vault,
+so the condition doesn't break it. Three options put the pieces in place:
+
+- **`import --secret-key-format '{namespace}--{name}'`** (and `kube-import`)
+  names the store keys after their namespace: `shop--dbpw` for the Docker
+  secret `shop_dbpw`, `shop--web-DB-PASSWORD` for a secret env var of
+  `shop_web`, `shop--volsync-restic-password` for the VolSync repository.
+  `{name}` is the name inside the namespace; `--secret-key-prefix` still
+  goes in front. Import fails when a namespace contains the separator
+  (`--` here), because `shop--` would also match `shop--admin--*`.
+- **`controller --namespaced-store-credentials`** (env
+  `FLUX4SWARM_NAMESPACED_STORE_CREDENTIALS=true`; `reconcile` and `diff`
+  too) scopes store credentials to namespaces, as Kubernetes does with the
+  Secrets a SecretStore names: the `authSecretRef` `{name: azure-keyvault}`
+  of a SecretStore in `shop` reads the credential `shop.azure-keyvault`
+  (`<dir>/shop.azure-keyvault/clientId` or
+  `<dir>/shop.azure-keyvault_clientId`). A SecretStore can't name another
+  namespace's credentials, and namespace names have no dots, so no
+  manifest can log in as another namespace's identity. A ClusterSecretStore
+  reads the plain name, or `<namespace>.<name>` when its reference sets
+  `namespace`. The SecretStore that import writes stays as it is: give each
+  namespace its own service principal as Docker secrets named
+  `<namespace>.azure-keyvault`.
+- **ClusterSecretStore `spec.conditions`** are honoured like ESO:
+  `namespaces` and `namespaceRegexes` limit which namespaces' ExternalSecrets
+  may use the store (a store with `namespaceSelector` is refused, because
+  Swarm namespaces have no labels). Keep platform stores to platform
+  namespaces this way.
+
+```yaml
+# The shop namespace's service principal, for the controller service
+secrets:
+  shop-kv-client-id:     { external: true }
+  shop-kv-client-secret: { external: true }
+services:
+  flux4swarm:
+    environment:
+      FLUX4SWARM_NAMESPACED_STORE_CREDENTIALS: "true"
+    secrets:
+      - { source: shop-kv-client-id,     target: shop.azure-keyvault_clientId }
+      - { source: shop-kv-client-secret, target: shop.azure-keyvault_clientSecret }
+```
+
+On Kubernetes the same ExternalSecrets work with ESO and one SecretStore
+per namespace using workload identity (`authType: WorkloadIdentity`). This
+limits which vault secrets each namespace reads; it is not a security
+boundary on Swarm as a whole: whoever can change a namespace's manifests can
+also set the `swarm.flux4swarm.io/service-spec` annotation, bind mounts or
+the Docker socket. Review tenant changes before they reach the branch the
+controller reads.
+
 ## Deploy
 
 As a Swarm service see [deploy/flux4swarm-stack.yaml](deploy/flux4swarm-stack.yaml).

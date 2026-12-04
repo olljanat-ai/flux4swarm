@@ -98,10 +98,8 @@ func (e *exporter) volsync(ns, name string) {
 		},
 	}
 	for _, env := range VolSyncEnv(e.o.VolSyncEnv) {
-		rk := e.o.SecretKeyPrefix + VolSyncRemoteKey + strings.ReplaceAll(strings.ToLower(env), "_", "-")
-		if e.o.SecretStoreProvider == ProviderAzureKV {
-			rk = azureName(rk)
-		}
+		local := VolSyncRemoteKey + strings.ReplaceAll(strings.ToLower(env), "_", "-")
+		rk := e.remoteKey(ns, local, local)
 		es.Spec.Data = append(es.Spec.Data, api.ExternalSecretData{SecretKey: env, RemoteRef: api.RemoteReference{Key: rk}})
 		v := "{{ ." + env + " }}"
 		if env == "RESTIC_REPOSITORY" {
@@ -151,10 +149,10 @@ func (e *exporter) volsync(ns, name string) {
 		if hold != "" {
 			hold = " Workloads that mount a claim are held on Kubernetes (Deployments and StatefulSets at 0 replicas, annotation " + api.AnnotationHeld + " keeps the count; Jobs and CronJobs suspended), so this cluster is a standby whose data follows the backups."
 		}
-		e.notes = appendOnce(e.notes, "Every PersistentVolumeClaim has a VolSync ReplicationDestination that restores the newest restic snapshot written by `flux4swarm kube-backup` on the source cluster; store the base repository, password and credentials under the "+e.o.SecretKeyPrefix+VolSyncRemoteKey+"* keys of the secret store."+hold)
+		e.notes = appendOnce(e.notes, "Every PersistentVolumeClaim has a VolSync ReplicationDestination that restores the newest restic snapshot written by `flux4swarm kube-backup` on the source cluster; store the base repository, password and credentials under the "+e.keyName("<namespace>", VolSyncRemoteKey+"*", VolSyncRemoteKey+"*")+" keys of the secret store."+hold)
 		return
 	}
-	e.notes = appendOnce(e.notes, "Every PersistentVolumeClaim has a VolSync ReplicationDestination that restores the newest restic snapshot written by `flux4swarm volume-backup`; store the base repository, password and credentials under the "+e.o.SecretKeyPrefix+VolSyncRemoteKey+"* keys of the secret store."+hold)
+	e.notes = appendOnce(e.notes, "Every PersistentVolumeClaim has a VolSync ReplicationDestination that restores the newest restic snapshot written by `flux4swarm volume-backup`; store the base repository, password and credentials under the "+e.keyName("<namespace>", VolSyncRemoteKey+"*", VolSyncRemoteKey+"*")+" keys of the secret store."+hold)
 }
 
 // restoreSchedule is the restore cron the labels of a service ask for:

@@ -55,6 +55,9 @@ type Options struct {
 	NotifyRateLimit time.Duration
 	// Instance is the reportingInstance of events (usually the hostname).
 	Instance string
+	// NamespacedCredentials scopes SecretStore credentials to their
+	// namespace (secrets.Resolver.NamespacedCredentials).
+	NamespacedCredentials bool
 }
 
 type sourceState struct {
@@ -649,7 +652,7 @@ func (c *Controller) reconcileKustomization(ctx context.Context, key string, onc
 			clusterStores[st.Metadata.Name] = st
 		}
 	}
-	resolver := &secrets.Resolver{Creds: c.opts.Creds, ClusterStores: clusterStores}
+	resolver := &secrets.Resolver{Creds: c.opts.Creds, ClusterStores: clusterStores, NamespacedCredentials: c.opts.NamespacedCredentials}
 	resolved, err := resolver.Resolve(rctx, set.ExternalSecrets, set.SecretStores)
 	if err != nil {
 		c.mu.Lock()
