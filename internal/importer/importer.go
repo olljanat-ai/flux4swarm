@@ -83,6 +83,11 @@ type Options struct {
 	SecretStoreProvider string
 	// SecretKeyPrefix is prepended to remoteRef.key.
 	SecretKeyPrefix string
+	// SecretKeyFormat, when set, builds remoteRef.key (after
+	// SecretKeyPrefix) from {namespace} and {name}, the name of the value
+	// inside its namespace, e.g. "{namespace}--{name}" for one shared vault
+	// whose access is limited by secret name prefix (Azure Key Vault ABAC).
+	SecretKeyFormat string
 	// Exclude skips objects whose Swarm name matches.
 	Exclude *regexp.Regexp
 	// SecretEnvNames adds patterns to DefaultSecretEnvNames. An env var
@@ -255,6 +260,9 @@ func (o *Options) defaults() error {
 	}
 	if o.SecretStoreProvider == "" {
 		o.SecretStoreProvider = ProviderVault
+	}
+	if o.SecretKeyFormat != "" && !strings.Contains(o.SecretKeyFormat, "{name}") {
+		return fmt.Errorf("secret key format %q must contain {name}", o.SecretKeyFormat)
 	}
 	switch o.SecretStoreProvider {
 	case ProviderFake, ProviderVault, ProviderAzureKV:
@@ -474,7 +482,7 @@ func (e *exporter) run(ctx context.Context, c Client) error {
 			// Only used by migrated services: it lives in migrated/.
 			continue
 		}
-		e.externalSecret(ns, dnsName(short), name, s.Spec.Labels)
+		e.externalSecret(ns, dnsName(short), name, short, s.Spec.Labels)
 	}
 	if err := e.roundTrip(); err != nil {
 		return err
@@ -715,7 +723,7 @@ func (e *exporter) service(s swarm.Service, netNames map[string]string, configs 
 				sname, skey = dnsName(sn), k
 			}
 		}
-		key := e.externalSecretData(ns, sname, logicalName(r.SecretName, sec.Spec.Labels), skey, sec.Spec.Labels)
+		key := e.externalSecretData(ns, sname, logicalName(r.SecretName, sec.Spec.Labels), sshort, skey, sec.Spec.Labels)
 		base := path.Base(r.File.Name)
 		mode := int32(r.File.Mode)
 		items := []corev1.KeyToPath{{Key: key, Path: base}}
@@ -875,13 +883,12 @@ func (e *exporter) service(s swarm.Service, netNames map[string]string, configs 
 			if s := traefik.SecretUsers(mw); s != nil {
 				// htpasswd lines go to the secret store, like other secrets.
 				users := s.StringData["users"]
-				key := e.externalSecretData(ns, s.Name, s.Name, "users", nil)
-				_ = key
+				e.externalSecretData(ns, s.Name, s.Name, s.Name, "users", nil)
 				e.placeholders = append(e.placeholders, &corev1.Secret{
 					ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: ns},
 					Data:       map[string][]byte{"users": []byte(users)},
 				})
-				e.note("Middleware %s/%s: basicAuth users moved to secret store key %q", ns, mw.Metadata.Name, e.o.SecretKeyPrefix+s.Name)
+				e.note("Middleware %s/%s: basicAuth users moved to secret store key %q", ns, mw.Metadata.Name, e.remoteKey(ns, s.Name, s.Name))
 			}
 			e.add(e.nsDir(ns)+"/middleware-"+mw.Metadata.Name+".yaml", mw)
 			e.set.Middlewares = append(e.set.Middlewares, mw)
@@ -994,18 +1001,67 @@ func (e *exporter) configMap(ns, short, key string, cf swarm.Config) (string, st
 
 // externalSecret describes a Docker secret as an ExternalSecret and returns
 // the key in the resulting Secret.
-func (e *exporter) externalSecret(ns, name, dockerName string, labels map[string]string) string {
-	return e.externalSecretData(ns, name, dockerName, name, labels)
+func (e *exporter) externalSecret(ns, name, dockerName, local string, labels map[string]string) string {
+	return e.externalSecretData(ns, name, dockerName, local, name, labels)
 }
 
-func (e *exporter) externalSecretData(ns, name, remote, key string, labels map[string]string) string {
-	if es, ok := e.extSecrets[ns+"/"+name]; ok {
-		return es.Spec.Data[0].SecretKey
-	}
-	rk := e.o.SecretKeyPrefix + remote
+// remoteKey returns the remoteRef.key of the value local in namespace ns:
+// --secret-key-prefix followed by legacy (the name used without
+// --secret-key-format) or by the formatted name.
+func (e *exporter) remoteKey(ns, local, legacy string) string {
+	rk := e.keyName(ns, local, legacy)
 	if e.o.SecretStoreProvider == ProviderAzureKV {
 		rk = azureName(rk)
 	}
+	return rk
+}
+
+// keyName is remoteKey without the Azure Key Vault name conversion.
+func (e *exporter) keyName(ns, local, legacy string) string {
+	if e.o.SecretKeyFormat == "" {
+		return e.o.SecretKeyPrefix + legacy
+	}
+	return e.o.SecretKeyPrefix + strings.NewReplacer("{namespace}", ns, "{name}", local).Replace(e.o.SecretKeyFormat)
+}
+
+// keySeparator is the text between {namespace} and {name} in
+// --secret-key-format, which no namespace may contain: a namespace
+// "shop" with keys "shop--*" would otherwise also match "shop--admin--*".
+func keySeparator(format string) string {
+	_, after, ok := strings.Cut(format, "{namespace}")
+	if !ok {
+		return ""
+	}
+	sep, _, _ := strings.Cut(after, "{name}")
+	return sep
+}
+
+// checkKeyNamespaces fails when a namespace with ExternalSecrets contains
+// the --secret-key-format separator.
+func (e *exporter) checkKeyNamespaces() error {
+	sep := keySeparator(e.o.SecretKeyFormat)
+	if sep == "" {
+		return nil
+	}
+	var bad []string
+	for _, es := range e.extSecrets {
+		if ns := es.Metadata.Namespace; strings.Contains(ns, sep) && !contains(bad, ns) {
+			bad = append(bad, ns)
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	sort.Strings(bad)
+	return fmt.Errorf("namespace(s) %s contain %q, the separator of --secret-key-format %q, so their keys would match the prefix of another namespace; rename them",
+		strings.Join(bad, ", "), sep, e.o.SecretKeyFormat)
+}
+
+func (e *exporter) externalSecretData(ns, name, remote, local, key string, labels map[string]string) string {
+	if es, ok := e.extSecrets[ns+"/"+name]; ok {
+		return es.Spec.Data[0].SecretKey
+	}
+	rk := e.remoteKey(ns, local, remote)
 	if len(validation.IsConfigMapKey(key)) > 0 {
 		key = "value"
 	}
@@ -1057,12 +1113,10 @@ func (e *exporter) envExternalSecret(ns, name, service string, values map[string
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	_, short := splitNS(service, labels)
 	var remote []string
 	for _, k := range keys {
-		rk := e.o.SecretKeyPrefix + service + "-" + k
-		if e.o.SecretStoreProvider == ProviderAzureKV {
-			rk = azureName(rk)
-		}
+		rk := e.remoteKey(ns, short+"-"+k, service+"-"+k)
 		remote = append(remote, rk)
 		es.Spec.Data = append(es.Spec.Data, api.ExternalSecretData{SecretKey: k, RemoteRef: api.RemoteReference{Key: rk}})
 	}
@@ -1244,6 +1298,9 @@ const header = "# Generated by flux4swarm import.\n"
 
 // write renders all files.
 func (e *exporter) write() error {
+	if err := e.checkKeyNamespaces(); err != nil {
+		return err
+	}
 	// Namespaces and secret stores.
 	var nss []string
 	for ns := range e.nsUsed {

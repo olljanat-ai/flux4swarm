@@ -10,6 +10,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/olljanat-ai/flux4swarm/internal/api"
@@ -51,6 +53,87 @@ type Resolver struct {
 	// ClusterStores are ClusterSecretStores known to the controller; they
 	// are visible to every Kustomization.
 	ClusterStores map[string]*api.SecretStore
+	// NamespacedCredentials scopes credentials to namespaces, as Kubernetes
+	// does with Secrets: the authSecretRef {name: N} of a SecretStore in
+	// namespace X reads the credential X.N (Docker secret "X.N"), and a
+	// reference to another namespace fails. A ClusterSecretStore reads N,
+	// or X.N for a reference with namespace X. Namespace names can't contain
+	// a dot, so no namespace can reach the credentials of another.
+	NamespacedCredentials bool
+}
+
+// defaultNamespace is the namespace of objects that name none.
+const defaultNamespace = "default"
+
+// scopeCredentials returns store with its credential references renamed to
+// the namespaced credential names (see NamespacedCredentials).
+func scopeCredentials(store *api.SecretStore) (*api.SecretStore, error) {
+	b, err := json.Marshal(store)
+	if err != nil {
+		return nil, err
+	}
+	cp := &api.SecretStore{}
+	if err := json.Unmarshal(b, cp); err != nil {
+		return nil, err
+	}
+	ns := store.Metadata.Namespace
+	if ns == "" {
+		ns = defaultNamespace
+	}
+	for _, sel := range credentialRefs(&cp.Spec.Provider) {
+		if store.Kind == api.KindClusterSecretStore {
+			if sel.Namespace != "" {
+				sel.Name = sel.Namespace + "." + sel.Name
+			}
+			continue
+		}
+		if sel.Namespace != "" && sel.Namespace != ns {
+			return nil, fmt.Errorf("SecretStore %s/%s: credentials %s/%s belong to another namespace", ns, store.Metadata.Name, sel.Namespace, sel.Name)
+		}
+		sel.Name = ns + "." + sel.Name
+	}
+	return cp, nil
+}
+
+// credentialRefs returns every credential reference of a provider.
+func credentialRefs(p *api.SecretStoreProvider) []*api.SecretKeySelector {
+	var out []*api.SecretKeySelector
+	if v := p.Vault; v != nil {
+		out = append(out, v.Auth.TokenSecretRef)
+		if a := v.Auth.AppRole; a != nil {
+			out = append(out, a.RoleRef, &a.SecretRef)
+		}
+	}
+	if z := p.AzureKV; z != nil && z.AuthSecretRef != nil {
+		out = append(out, z.AuthSecretRef.ClientID, z.AuthSecretRef.ClientSecret)
+	}
+	return slices.DeleteFunc(out, func(s *api.SecretKeySelector) bool { return s == nil })
+}
+
+// allowedIn reports whether ExternalSecrets in namespace ns may use the
+// ClusterSecretStore store, following spec.conditions like ESO.
+func allowedIn(store *api.SecretStore, ns string) error {
+	if len(store.Spec.Conditions) == 0 {
+		return nil
+	}
+	for _, c := range store.Spec.Conditions {
+		if c.NamespaceSelector != nil {
+			return fmt.Errorf("ClusterSecretStore %s: conditions.namespaceSelector is not supported, use namespaces or namespaceRegexes", store.Metadata.Name)
+		}
+		if slices.Contains(c.Namespaces, ns) {
+			return nil
+		}
+		for _, re := range c.NamespaceRegexes {
+			ok, err := regexp.MatchString(re, ns)
+			if err != nil {
+				return fmt.Errorf("ClusterSecretStore %s: conditions.namespaceRegexes: %w", store.Metadata.Name, err)
+			}
+			if ok {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("using ClusterSecretStore %q is not allowed from namespace %q: denied by spec.conditions", store.Metadata.Name, ns)
 }
 
 // Resolve fetches the values for every ExternalSecret and returns one
@@ -92,10 +175,26 @@ func (r *Resolver) Resolve(ctx context.Context, externals []*api.ExternalSecret,
 			}
 			return nil, fmt.Errorf("ExternalSecret %s: %s %q not found", es.Metadata.NamespacedName(), kind, ref.Name)
 		}
+		if ref.Kind == api.KindClusterSecretStore {
+			ns := es.Metadata.Namespace
+			if ns == "" {
+				ns = defaultNamespace
+			}
+			if err := allowedIn(store, ns); err != nil {
+				return nil, fmt.Errorf("ExternalSecret %s: %w", es.Metadata.NamespacedName(), err)
+			}
+		}
 		p, ok := providers[store]
 		if !ok {
+			cfg := store
+			if r.NamespacedCredentials {
+				var err error
+				if cfg, err = scopeCredentials(store); err != nil {
+					return nil, err
+				}
+			}
 			var err error
-			if p, err = NewProvider(store, r.Creds); err != nil {
+			if p, err = NewProvider(cfg, r.Creds); err != nil {
 				return nil, err
 			}
 			providers[store] = p

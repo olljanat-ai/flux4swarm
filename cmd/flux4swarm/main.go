@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -242,6 +243,7 @@ func newControllerCmd(mode string) *cobra.Command {
 		prune, wait bool
 		dryRun      bool
 		strict      bool
+		nsCreds     bool
 		credsDir    string
 		cacheDir    string
 		listen      string
@@ -283,6 +285,7 @@ func newControllerCmd(mode string) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&strict, "strict", false, "fail a Kustomization that uses Kubernetes features Swarm does not support, instead of skipping them with a warning")
 	cmd.Flags().StringVar(&credsDir, "credentials-dir", creds.DefaultDir, "directory with credential secrets (<dir>/<name>/<key> or <dir>/<name>_<key>)")
+	cmd.Flags().BoolVar(&nsCreds, "namespaced-store-credentials", false, "a SecretStore in namespace X reads its credential N from <dir>/X.N, so namespaces can't use each other's secret store credentials (env FLUX4SWARM_NAMESPACED_STORE_CREDENTIALS=true)")
 	cmd.Flags().StringVar(&cacheDir, "cache-dir", filepath.Join(os.TempDir(), "flux4swarm"), "directory for Git checkouts")
 	if !once {
 		cmd.Flags().StringVar(&listen, "listen", ":9797", "address for /healthz, /readyz, /status, /metrics and POST /reconcile, /suspend and /resume")
@@ -307,11 +310,14 @@ func newControllerCmd(mode string) *cobra.Command {
 		if apiToken == "" {
 			apiToken = os.Getenv("FLUX4SWARM_API_TOKEN")
 		}
+		if !cmd.Flags().Changed("namespaced-store-credentials") {
+			nsCreds, _ = strconv.ParseBool(os.Getenv("FLUX4SWARM_NAMESPACED_STORE_CREDENTIALS"))
+		}
 		host, _ := os.Hostname()
 		c := controller.New(controller.Options{
 			Docker: dc, Creds: store, CacheDir: cacheDir, RegistryAuth: auths, DryRun: dryRun,
 			Diff: mode == modeDiff, Strict: strict, APIToken: apiToken, Log: slog.Default(),
-			Instance: host,
+			Instance: host, NamespacedCredentials: nsCreds,
 		})
 		if err := addObjects(c, store, &gf, configs, path, interval, ksInterval, timeout, prune, wait); err != nil {
 			return err
@@ -631,6 +637,7 @@ func newImportCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.SecretStoreKind, "secret-store-kind", api.KindSecretStore, "SecretStore or ClusterSecretStore")
 	cmd.Flags().StringVar(&o.SecretStoreProvider, "secret-store-provider", importer.ProviderVault, "template for the SecretStore: vault, azurekv or fake")
 	cmd.Flags().StringVar(&o.SecretKeyPrefix, "secret-key-prefix", "", "prefix for remoteRef.key")
+	cmd.Flags().StringVar(&o.SecretKeyFormat, "secret-key-format", "", "build remoteRef.key (after --secret-key-prefix) from {namespace} and {name}, e.g. '{namespace}--{name}' for one shared vault with access by name prefix")
 	cmd.Flags().StringVar(&exclude, "exclude", "", "regular expression of Swarm object names to skip")
 	cmd.Flags().StringSliceVar(&o.SecretEnvNames, "secret-env-name", nil, "extra env var name part (case-insensitive) whose values go to the secret store instead of Git; repeatable, added to the built-in list ("+strings.Join(importer.DefaultSecretEnvNames, ", ")+")")
 	cmd.Flags().BoolVar(&o.VolSync, "volsync", false, "also export, for every PersistentVolumeClaim, a VolSync ReplicationDestination (restic mover) and its repository ExternalSecret, so Kubernetes restores the data copied by `flux4swarm volume-backup` (needs VolSync on the cluster)")
