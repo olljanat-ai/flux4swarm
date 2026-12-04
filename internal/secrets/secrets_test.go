@@ -86,7 +86,7 @@ func TestNamespacedCredentials(t *testing.T) {
 
 	// A ClusterSecretStore reads the plain name, or <namespace>.<name>.
 	for sel, want := range map[api.SecretKeySelector]string{
-		ref: "azure-keyvault",
+		ref:                                 "azure-keyvault",
 		{Name: "kv", Namespace: "platform"}: "platform.kv",
 	} {
 		scoped, err := scopeCredentials(azureStore(api.KindClusterSecretStore, "", sel))
